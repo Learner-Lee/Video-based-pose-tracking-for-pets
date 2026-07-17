@@ -1,0 +1,1257 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>猫咪动作纠错</title>
+<style>
+  :root {
+    --bg:#0f1115; --panel:#181c23; --line:#2a2f3a; --text:#e8ebf0;
+    --muted:#8b94a5; --accent:#4c8dff; --in:#3ddc84; --out:#ff5c7a;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--text); overflow:hidden; height:100vh;
+         display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:7px 12px;
+           background:var(--panel); border-bottom:1px solid var(--line); flex:0 0 auto; }
+  h1 { font-size:14px; margin:0; font-weight:600; }
+  .grow { flex:1; }
+  button { background:#262c37; color:var(--text); border:1px solid var(--line);
+           border-radius:5px; padding:4px 9px; cursor:pointer; font-size:12px; }
+  button:hover { background:#313947; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .pill { font-size:11px; padding:2px 7px; border-radius:9px; background:#262c37; color:var(--muted); }
+
+  .stage { flex:1; display:flex; gap:10px; padding:10px; min-height:0; }
+  .viewer { position:relative; flex:1; display:flex; align-items:center;
+            justify-content:center; background:#000; border-radius:8px; overflow:hidden; }
+  video { max-width:100%; max-height:100%; display:block; }
+  #ov { position:absolute; pointer-events:none; }
+
+  .side { width:290px; flex:0 0 auto; display:flex; flex-direction:column; gap:8px;
+          overflow-y:auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .card h3 { margin:0 0 7px; font-size:12px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:6px; align-items:center; margin:5px 0; flex-wrap:wrap; }
+  .row label { width:42px; color:var(--muted); font-size:12px; }
+  select, input[type=number], input[type=text] { background:#0d1016; color:var(--text);
+      border:1px solid var(--line); border-radius:5px; padding:4px 6px; font-size:12px; }
+  input[type=number] { width:76px; }
+  .catbtn { display:flex; align-items:center; gap:6px; padding:5px 8px; border-radius:5px;
+            cursor:pointer; border:1px solid transparent; }
+  .catbtn:hover { background:#222833; }
+  .catbtn.on { border-color:var(--accent); background:#1d2735; }
+  /* 补框流程的分步引导：跟着当前状态高亮下一步该做什么 */
+  #guide ol { margin:4px 0 0; padding-left:18px; }
+  #guide li { margin:3px 0; color:var(--muted); font-size:12px; }
+  #guide li.now { color:var(--text); font-weight:600; }
+  #guide li.now::marker { color:var(--in); }
+  #guide li.done { color:#4a5costs; text-decoration:line-through; opacity:.5; }
+  #guide li.done { color:#5a6474; text-decoration:line-through; }
+  .tipbox { margin-top:6px; padding:6px 8px; border-radius:5px; background:#1d2735;
+            border:1px solid var(--accent); font-size:12px; }
+  /* 追踪进行中：全屏遮罩，禁止其他操作（只留停止按钮可点） */
+  #busy { position:fixed; inset:0; background:rgba(8,10,14,.72); z-index:99;
+          display:none; align-items:center; justify-content:center; backdrop-filter:blur(2px); }
+  #busy.on { display:flex; }
+  .bcard { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+           padding:18px 20px; width:380px; text-align:center; }
+  .bar { height:9px; border-radius:5px; background:#0d1016; overflow:hidden; margin:12px 0 6px;
+         border:1px solid var(--line); }
+  .bar > i { display:block; height:100%; width:0; background:var(--accent);
+             transition:width .15s linear; }
+  .sw { width:11px; height:11px; border-radius:3px; flex:0 0 auto; }
+
+  .tl { flex:0 0 auto; background:var(--panel); border-top:1px solid var(--line); }
+  .tlbar { display:flex; align-items:center; gap:6px; padding:5px 10px;
+           border-bottom:1px solid var(--line); }
+  .scroll { overflow-x:auto; overflow-y:hidden; }
+  /* 标尺是主要的擦洗区（泳道上大多被色块占满，拖那里是移动区间），
+     所以做高一点、好瞄。 */
+  .ruler { position:relative; height:30px; background:#12161d; font-size:10px;
+           color:var(--muted); border-bottom:1px solid var(--line);
+           display:flex; align-items:flex-end; }
+  .ruler::after { content:"⟷ 拖我刷帧"; position:sticky; left:6px; font-size:10px;
+                  color:#5b6577; align-self:center; pointer-events:none; z-index:2; }
+  .tick { position:absolute; top:0; height:100%; border-left:1px solid var(--line);
+          padding-left:3px; z-index:1; }
+  /* 必须定位：播放头和入/出点标记是它的绝对定位子元素，
+     漏了这行它们会一路上溯到 body，跑到页面最顶上去（踩过）。 */
+  #lanes { position:relative; }
+  .lane { position:relative; height:34px; border-bottom:1px solid var(--line); }
+  .lane.on { background:#151b26; }
+  /* 人工轨：底纹区分，且与上方自动轨用细线相连表示同一只猫 */
+  .lane.man { height:26px; background:repeating-linear-gradient(45deg,
+      transparent,transparent 6px,rgba(255,255,255,.02) 6px,rgba(255,255,255,.02) 12px);
+      border-bottom:1px solid var(--line); }
+  .lane.man.on { background:#151b26; }
+  .lname { position:absolute; left:0; top:0; height:100%; width:84px; display:flex;
+     align-items:center; gap:5px; padding-left:7px; font-size:11px; z-index:3;
+     background:linear-gradient(90deg,var(--panel) 72%,transparent); pointer-events:none; }
+  .lname.sub { padding-left:18px; font-size:10px; color:var(--muted); }
+  /* 人工框在时间轴上的存在区间 */
+  .mbar { position:absolute; top:7px; height:12px; border-radius:3px; cursor:grab;
+          border:1px solid rgba(0,0,0,.4); opacity:.75; }
+  .mbar.sel { opacity:1; box-shadow:0 0 0 2px #fff; }
+  /* 拖动跨猫时，目标轨道高亮 */
+  .lane.drop { background:#1d2f4a !important; box-shadow:inset 0 0 0 2px var(--accent); }
+  .blk { position:absolute; top:4px; height:26px; border-radius:3px; cursor:grab;
+         display:flex; align-items:center; padding:0 5px; color:#0b0d10; font-size:10px;
+         white-space:nowrap; overflow:hidden; user-select:none;
+         box-shadow:inset 0 0 0 1px rgba(0,0,0,.3); }
+  .blk.sel { box-shadow:0 0 0 2px #fff, inset 0 0 0 1px rgba(0,0,0,.3); z-index:2; }
+  .blk.flag::after { content:""; position:absolute; inset:0; pointer-events:none;
+      background:repeating-linear-gradient(45deg,transparent,transparent 4px,
+      rgba(0,0,0,.2) 4px,rgba(0,0,0,.2) 8px); }
+  .h { position:absolute; top:0; width:6px; height:100%; cursor:ew-resize; }
+  .h.l{left:0}.h.r{right:0}
+  .ph { position:absolute; top:0; width:2px; background:#ff4d6d; z-index:5; pointer-events:none; }
+  /* 播放头抓手：伸出到标尺上，方便鼠标拖动擦洗 */
+  .ph::before { content:""; position:absolute; left:-6px; top:-20px; width:14px; height:20px;
+                background:#ff4d6d; border-radius:3px 3px 0 0; }
+  .ruler, .lane { cursor:ew-resize; }        /* 提示可以拖动擦洗 */
+  .viewer { cursor:ew-resize; }
+  body.scrub { cursor:ew-resize !important; user-select:none; }
+  body.draw .viewer { cursor:crosshair; }
+  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  /* 关键帧菱形标记 */
+  .kf { position:absolute; width:9px; height:9px; background:#ffd166; border:1px solid #0b0d10;
+        transform:rotate(45deg) translate(-50%,-50%); transform-origin:top left;
+        z-index:6; cursor:pointer; }
+  .kf.now { background:#fff; }
+  .mk { position:absolute; top:0; width:2px; z-index:4; pointer-events:none; }
+  .mk.i { background:var(--in); } .mk.o { background:var(--out); }
+  .hint { padding:4px 12px 6px; font-size:11px; color:var(--muted); flex:0 0 auto;
+          background:var(--panel); }
+  kbd { background:#0d1016; border:1px solid var(--line); border-radius:3px;
+        padding:0 4px; font-size:10px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/" style="color:var(--muted);text-decoration:none;font-size:13px">← 首页</a>
+  <h1>🐈 动作纠错</h1>
+  <span id="stat" class="pill">加载中…</span>
+  <span id="tc" class="pill">0:00.0 / 0:00.0</span>
+  <div class="grow"></div>
+  <button id="bBox">补框 <kbd>B</kbd></button>
+  <button id="bIn">设入点 <kbd>I</kbd></button>
+  <button id="bOut">设出点 <kbd>O</kbd></button>
+  <button id="bNew">新建区间 <kbd>N</kbd></button>
+  <button id="bSplit">拆分 <kbd>S</kbd></button>
+  <button id="bDel">删除 <kbd>Del</kbd></button>
+  <button id="bDl" title="下载当前标注 JSON（含未保存的改动）">⬇ 下载</button>
+  <button id="bSave" class="primary">保存</button>
+</header>
+
+<div id="busy">
+  <div class="bcard">
+    <div style="font-size:15px;font-weight:600">✨ SAM2 追踪中</div>
+    <div id="bsub" style="color:var(--muted);font-size:12px;margin-top:4px">准备中…</div>
+    <div class="bar"><i id="bfill"></i></div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
+      <span id="bpct">0%</span><span id="beta"></span></div>
+    <div style="margin-top:14px"><button id="bstop">停止追踪</button></div>
+    <div style="margin-top:8px;font-size:11px;color:var(--muted)">
+      停止后已追踪的部分会保留，不会白等</div>
+  </div>
+</div>
+
+<div class="stage">
+  <div class="viewer">
+    <video id="v"></video>
+    <canvas id="ov"></canvas>
+  </div>
+  <div class="side">
+    <div class="card">
+      <h3>猫（点击切换 · 视频里高亮）</h3>
+      <div id="cats"></div>
+    </div>
+    <div class="card" id="guide"></div>
+    <div class="card" id="ed"><h3>选中区间</h3>
+      <div style="color:var(--muted)">点色块或视频里的框来选中</div></div>
+    <div class="card">
+      <h3>播放</h3>
+      <div class="row">
+        <button id="bJ">J 倒放</button><button id="bK">K 停</button><button id="bL">L 快进</button>
+      </div>
+      <div class="row"><span class="pill" id="rate">1x</span>
+        <button id="bPrev">◀ 帧</button><button id="bNext">帧 ▶</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="tl">
+  <div class="tlbar">
+    <button id="zOut">−</button>
+    <input id="zoom" type="range" min="0" max="1000" value="300" style="width:150px">
+    <button id="zIn">+</button>
+    <span class="pill" id="zLbl">40 px/s</span>
+    <button id="zFit">适应全长</button>
+    <button id="zSel">缩放到选中</button>
+    <span class="pill" style="margin-left:auto">滚轮=横向滚动 · <kbd>Ctrl/⌘</kbd>+滚轮=以光标为中心缩放</span>
+  </div>
+  <div class="scroll" id="sc">
+    <div id="ruler" class="ruler"></div>
+    <div id="lanes"></div>
+  </div>
+</div>
+<div class="hint">
+  <kbd>空格</kbd>播放 · <kbd>J/K/L</kbd>倒放/停/快进(连按加速) · <kbd>,</kbd><kbd>.</kbd>逐帧 ·
+  <kbd>I</kbd><kbd>O</kbd>把选中区间的起/止设到播放头 · <kbd>N</kbd>新建 · <kbd>S</kbd>拆分 ·
+  <kbd>Del</kbd>删除 · <kbd>⌘/Ctrl+Z</kbd>撤销 <kbd>⇧⌘Z</kbd>重做 · <kbd>1..9</kbd>切换猫 · <b>拖时间轴/视频=刷帧</b> ·
+  <b>色块/人工框竖着拖到别的猫轨道=换猫</b>（两只猫被错并成一个 ID 时用） · 斜纹块=低置信/待细分
+</div>
+
+<script>
+const LABELS = ["躺姿","趴姿","坐姿","走动","来回踱步","奔跑","玩耍","打滚/翻滚",
+  "低头嗅闻","进食","饮水","抓挠","甩头","跛行","舔舐","啃咬","呕吐/反流",
+  "跳跃/上下楼","吠叫","拆家/破坏性行为","打架","静止","无法判断"];
+const C = { 静:"#6ea8fe", 移:"#63d29b", 剧:"#ff8a5b", 食:"#3fc7c2", 其:"#98a2b3" };
+const colorOf = a =>
+  ["躺姿","趴姿","坐姿","低头嗅闻","舔舐","啃咬","抓挠","甩头","呕吐/反流","静止"].includes(a) ? C.静 :
+  ["走动","来回踱步","跛行"].includes(a) ? C.移 :
+  ["奔跑","玩耍","打滚/翻滚","跳跃/上下楼","打架","拆家/破坏性行为"].includes(a) ? C.剧 :
+  ["进食","饮水"].includes(a) ? C.食 : C.其;
+// 每只猫一个稳定颜色（视频框 & 泳道名共用）
+const CATC = ["#ffd166","#4cc9f0","#f72585","#90be6d","#f8961e","#b5179e"];
+const catColor = (name, all) => CATC[Math.max(0, all.indexOf(name)) % CATC.length];
+
+const v=document.getElementById("v"), ov=document.getElementById("ov");
+const sc=document.getElementById("sc"), lanesEl=document.getElementById("lanes");
+const rulerEl=document.getElementById("ruler"), edEl=document.getElementById("ed");
+const statEl=document.getElementById("stat"), tcEl=document.getElementById("tc");
+const catsEl=document.getElementById("cats");
+const ctx=ov.getContext("2d");
+const LW=84;
+
+let S={ivs:[],meta:{},tracks:{},dur:0,pps:40,sel:null,cat:null,uid:1,fps:25,vw:1280,vh:720,
+       manual:{},   // 手动补的框 {id: {cat, keys:[{t,box}]}}，id 为负
+       mid:-1, selM:null, selTrack:null, draw:false, rubber:null,
+       extraCats:[]};  // 人工新建的猫（还没有任何数据时也要有导轨）
+
+// 多视频支持：从 URL 的 ?v= 读当前视频名，拼到所有后端请求上。
+// 单视频模式（annotate.py，无 ?v=）时 VQ 为空，路由退回单视频行为。
+const VQ=(()=>{const v=new URLSearchParams(location.search).get("v");
+  return v?("?v="+encodeURIComponent(v)):"";})();
+v.src="/video"+VQ;
+v.addEventListener("loadedmetadata",()=>{
+  S.dur=v.duration||1; S.vw=v.videoWidth; S.vh=v.videoHeight;
+  fit(); render(); tick();      // 立刻刷一次，否则时长显示会一直卡在 0:00.0
+  setZoom(fitPps(), 0, LW);     // 默认看全长，5 分钟的视频一进来就一览无余
+  sc.scrollLeft=0;
+});
+v.addEventListener("seeked",tick);
+v.addEventListener("timeupdate",tick);
+
+(async()=>{
+  const d=await (await fetch("/data"+VQ)).json();
+  S.meta=d.meta||{}; S.fps=S.meta.fps||25; S.tracks=d.tracks||{};
+  S.ivs=(d.intervals||[]).map(i=>({...i,_id:S.uid++}));
+  S.cat=cats()[0]||null;
+  render();
+})();
+
+const cats=()=>{ const s=[]; for(const i of S.ivs) if(!s.includes(i.cat)) s.push(i.cat);
+  for(const k in S.tracks){const c=S.tracks[k].cat; if(!s.includes(c)) s.push(c);}
+  // 只靠人工框存在的猫（系统全程漏检）也要有轨道，否则补的框无处可放
+  for(const k in S.manual){const c=S.manual[k].cat; if(!s.includes(c)) s.push(c);}
+  // 人工新建、暂时还没有数据的猫（用于把错并成同一 ID 的两只猫拆开）
+  for(const c of S.extraCats) if(!s.includes(c)) s.push(c);
+  return s.sort(); };
+
+function fit(){ // canvas 覆盖到 video 的实际显示区域
+  const r=v.getBoundingClientRect(), p=v.parentElement.getBoundingClientRect();
+  ov.width=r.width; ov.height=r.height;
+  ov.style.left=(r.left-p.left)+"px"; ov.style.top=(r.top-p.top)+"px";
+  ov.style.width=r.width+"px"; ov.style.height=r.height+"px";
+}
+window.addEventListener("resize",()=>{fit();draw();});
+
+// ================= 手动补框：关键帧 + 插值 =================
+// 视频不是图片——猫在动，一个框只在某一瞬间正确。所以采用关键帧模型：
+// 人只在少数几个时刻把框摆对，中间帧由线性插值生成（同 CVAT / rotoscoping）。
+// 手动框记为负 track_id，与自动检测区分；它们也正是微调检测器最有价值的样本
+// （漏检样本 = 模型最需要学的困难样本）。
+// 返回 {box, onKey, ghost}
+//   ghost=true 表示 t 在关键帧范围之外，框是「保持」最近关键帧的位置推出来的。
+//   为什么需要 ghost：只有 1 个关键帧时，一离开那一刻框就消失，用户就再也
+//   抓不到框去摆第二个关键帧了——工作流会直接死锁。所以选中的框在范围外
+//   仍以幽灵形式显示，拖它即自动延长范围并落新关键帧。
+// 在关键帧序列里按时间插值
+function lerpKeys(ks,t){
+  for(let i=0;i<ks.length-1;i++){
+    const a=ks[i], b=ks[i+1];
+    if(t>=a.t && t<=b.t){
+      const u=(b.t-a.t)<1e-6?0:(t-a.t)/(b.t-a.t);
+      return a.box.map((v,j)=>v+(b.box[j]-v)*u);
+    }
+  }
+  return null;
+}
+function manualBoxAt(mt,t){
+  const ks=mt.keys; if(!ks.length) return null;
+  const tk=mt.track;
+
+  // 一旦 SAM2 跑完（有 track），这个框就「定型」了：
+  // 只在追踪的真实时间段显示实框，范围外一律不画——辅助虚线的使命结束。
+  if(tk && tk.length>1){
+    if(t>=tk[0].t-0.05 && t<=tk[tk.length-1].t+0.05){
+      const b=lerpKeys(tk,t) || tk[t<tk[0].t?0:tk.length-1].box.slice();
+      return {box:b, onKey:ks.some(k=>Math.abs(k.t-t)<0.08), ghost:false, tracked:true};
+    }
+    return null;
+  }
+
+  // 还没跑 SAM2（选起点框/终点框阶段）：幽灵框要一直可抓，不限距离，
+  // 这样你才能拖到任意时刻去放终点框。keys 之间正常插值。
+  const lo=ks[0].t, hi=ks[ks.length-1].t;
+  if(t<lo) return {box:ks[0].box.slice(), onKey:Math.abs(t-lo)<0.08, ghost:t<lo-0.08};
+  if(t>hi){ const k=ks[ks.length-1];
+    return {box:k.box.slice(), onKey:Math.abs(t-hi)<0.08, ghost:t>hi+0.08}; }
+  const b=lerpKeys(ks,t) || ks[0].box.slice();   // 单个关键帧时 lerp 为空，用它自己
+  return {box:b, onKey:ks.some(k=>Math.abs(k.t-t)<0.08), ghost:false};
+}
+function putKey(mt,t,box){   // 同一时刻重复设置则覆盖，否则插入并保持有序
+  const i=mt.keys.findIndex(k=>Math.abs(k.t-t)<0.08);
+  if(i>=0) mt.keys[i]={t,box:box.slice()};
+  else { mt.keys.push({t,box:box.slice()}); mt.keys.sort((a,b)=>a.t-b.t); }
+}
+
+// ---- 视频上画框 ----
+function boxAt(tr,t){ // 该 track 在时刻 t 的框（最近采样点）
+  const ts=tr.t; if(!ts.length) return null;
+  if(t<ts[0]-0.5||t>ts[ts.length-1]+0.5) return null;
+  let lo=0,hi=ts.length-1;
+  while(lo<hi){const m=(lo+hi)>>1; if(ts[m]<t) lo=m+1; else hi=m;}
+  if(lo>0 && Math.abs(ts[lo-1]-t)<Math.abs(ts[lo]-t)) lo--;
+  return Math.abs(ts[lo]-t)>0.5?null:tr.box[lo];
+}
+function actionAt(cat,t){
+  for(const i of S.ivs) if(i.cat===cat && t>=i.start && t<=i.end) return i;
+  return null;
+}
+function draw(){
+  ctx.clearRect(0,0,ov.width,ov.height);
+  const sx=ov.width/S.vw, sy=ov.height/S.vh, t=v.currentTime, all=cats();
+  // 同一时刻有几条 track 属于同一只猫 → 说明可能是误并，标签带上 #轨迹号以区分
+  const catCount={};
+  for(const k in S.tracks){ const b=boxAt(S.tracks[k],t); if(b) catCount[S.tracks[k].cat]=(catCount[S.tracks[k].cat]||0)+1; }
+  for(const k in S.tracks){
+    const tr=S.tracks[k], b=boxAt(tr,t);
+    if(!b) continue;
+    const [cx,cy,w,h]=b;
+    const x=(cx-w/2)*sx, y=(cy-h/2)*sy, ww=w*sx, hh=h*sy;
+    const selT = (S.selTrack===k);
+    const on = selT || tr.cat===S.cat;
+    const col=catColor(tr.cat,all);
+    ctx.lineWidth=selT?4:(on?3:1.5); ctx.strokeStyle=selT?"#fff":col;
+    ctx.globalAlpha=on?1:0.45;
+    ctx.strokeRect(x,y,ww,hh);
+    if(selT){ ctx.strokeStyle=col; ctx.lineWidth=2; ctx.strokeRect(x+2,y+2,ww-4,hh-4); }
+    const iv=actionAt(tr.cat,t);
+    // 该猫此刻有多条轨迹时显示 #号，方便判断哪个框该拆出去
+    const tag = catCount[tr.cat]>1 ? ` #${k}` : "";
+    const txt=tr.cat+tag+(iv?" · "+iv.action:"");
+    ctx.font=(on?"bold ":"")+"13px -apple-system,sans-serif";
+    const tw=ctx.measureText(txt).width+8;
+    ctx.globalAlpha=on?0.95:0.5;
+    ctx.fillStyle=selT?"#fff":col; ctx.fillRect(x,y-17,tw,17);
+    ctx.fillStyle="#0b0d10"; ctx.fillText(txt,x+4,y-5);
+    ctx.globalAlpha=1;
+  }
+  // 手动补的框
+  for(const id in S.manual){
+    const mt=S.manual[id], r=manualBoxAt(mt,t); if(!r) continue;
+    const on = (S.selM===id);
+    if(r.ghost && !on) continue;     // 幽灵框只给选中的那条显示，否则满屏乱框
+    const [cx,cy,w,h]=r.box;
+    const x=(cx-w/2)*sx, y=(cy-h/2)*sy, ww=w*sx, hh=h*sy;
+    ctx.strokeStyle=catColor(mt.cat,all); ctx.lineWidth=on?3:2;
+    // 实线=关键帧（人摆过），虚线=插值，点线=幽灵（范围外，拖它可延长）
+    ctx.setLineDash(r.ghost?[2,5]:(r.onKey?[]:[6,4]));
+    // 幽灵框原本 0.45 太淡，用户根本注意不到它可以拖 —— 提亮并加内发光
+    ctx.globalAlpha=r.ghost?0.85:(on?1:0.7);
+    if(r.ghost){ ctx.fillStyle=catColor(mt.cat,all); ctx.globalAlpha=0.12;
+                 ctx.fillRect(x,y,ww,hh); ctx.globalAlpha=0.85; }
+    ctx.strokeRect(x,y,ww,hh); ctx.setLineDash([]);
+    const txt=mt.cat+(r.ghost?" ✋拖我到猫身上":(r.onKey?" ●关键帧":" ┈插值"));
+    ctx.font=(on?"bold ":"")+"12px -apple-system,sans-serif";
+    const tw=ctx.measureText(txt).width+8;
+    ctx.fillStyle=catColor(mt.cat,all); ctx.fillRect(x,y-16,tw,16);
+    ctx.fillStyle="#0b0d10"; ctx.fillText(txt,x+4,y-4);
+    if(on){ // 选中时画四角把手，可拖拽改大小
+      ctx.fillStyle="#fff";
+      for(const [hx,hy] of [[x,y],[x+ww,y],[x,y+hh],[x+ww,y+hh]])
+        ctx.fillRect(hx-4,hy-4,8,8);
+    }
+    ctx.globalAlpha=1;
+  }
+  // 正在框选的橡皮筋
+  if(S.rubber){
+    const {x0,y0,x1,y1}=S.rubber;
+    ctx.strokeStyle="#fff"; ctx.lineWidth=2; ctx.setLineDash([5,4]);
+    ctx.strokeRect(Math.min(x0,x1),Math.min(y0,y1),Math.abs(x1-x0),Math.abs(y1-y0));
+    ctx.setLineDash([]);
+  }
+}
+function tick(){ draw(); ph(); tcEl.textContent=fmt(v.currentTime)+" / "+fmt(S.dur); }
+setInterval(()=>{ if(!v.paused) tick(); },60);
+
+// 在视频上左右拖动 = 刷帧；原地点击 = 选中框里的猫
+const VW=ov.parentElement;
+let vDrag=null;
+const toVid=e=>{ const r=ov.getBoundingClientRect();
+  return [(e.clientX-r.left)*S.vw/ov.width, (e.clientY-r.top)*S.vh/ov.height]; };
+const hitHandle=(mt,vx,vy)=>{        // 命中哪个角把手（视频坐标系）
+  const r=manualBoxAt(mt,v.currentTime); if(!r) return null;
+  const [cx,cy,w,h]=r.box, tol=Math.max(10, 14*S.vw/ov.width);
+  const cs={tl:[cx-w/2,cy-h/2],tr:[cx+w/2,cy-h/2],bl:[cx-w/2,cy+h/2],br:[cx+w/2,cy+h/2]};
+  for(const k in cs) if(Math.abs(vx-cs[k][0])<tol && Math.abs(vy-cs[k][1])<tol) return k;
+  return (Math.abs(vx-cx)<w/2 && Math.abs(vy-cy)<h/2) ? "move" : null;
+};
+
+VW.addEventListener("pointerdown",e=>{
+  const [vx,vy]=toVid(e);
+  // 1) 补框模式：拖出一个新框
+  if(S.draw){
+    v.pause(); S.rubber={x0:e.clientX-ov.getBoundingClientRect().left,
+                         y0:e.clientY-ov.getBoundingClientRect().top,x1:0,y1:0,vx0:vx,vy0:vy};
+    S.rubber.x1=S.rubber.x0; S.rubber.y1=S.rubber.y0;
+    VW.setPointerCapture(e.pointerId); return;
+  }
+  // 2) 选中的手动框：拖动身体=移动，拖角=改大小 —— 松手时落一个关键帧
+  if(S.selM && S.manual[S.selM]){
+    const mode=hitHandle(S.manual[S.selM],vx,vy);
+    if(mode){ v.pause(); pushUndo();
+      const r=manualBoxAt(S.manual[S.selM],v.currentTime);
+      vDrag={kind:"box",mode,vx,vy,box0:r.box.slice()};
+      VW.setPointerCapture(e.pointerId); return; }
+  }
+  // 3) 否则：拖动=刷帧，点击=选中
+  vDrag={kind:"scrub",x:e.clientX,t:v.currentTime,moved:false,playing:!v.paused};
+  VW.setPointerCapture(e.pointerId);
+});
+VW.addEventListener("pointermove",e=>{
+  if(S.rubber){
+    const r=ov.getBoundingClientRect();
+    S.rubber.x1=e.clientX-r.left; S.rubber.y1=e.clientY-r.top; draw(); return;
+  }
+  if(!vDrag)return;
+  if(vDrag.kind==="box"){
+    const [vx,vy]=toVid(e), dx=vx-vDrag.vx, dy=vy-vDrag.vy;
+    let [cx,cy,w,h]=vDrag.box0;
+    if(vDrag.mode==="move"){ cx+=dx; cy+=dy; }
+    else {
+      const sx=vDrag.mode[1]==="l"?-1:1, sy=vDrag.mode[0]==="t"?-1:1;
+      w=Math.max(12,w+dx*sx); h=Math.max(12,h+dy*sy);
+      cx+=dx/2*(vDrag.mode[1]==="l"?1:1); cy+=dy/2;
+    }
+    vDrag.cur=[cx,cy,w,h];
+    putKey(S.manual[S.selM], snap(v.currentTime), vDrag.cur);   // 实时预览
+    draw(); return;
+  }
+  const dx=e.clientX-vDrag.x;
+  if(!vDrag.moved && Math.abs(dx)<4) return;        // 小抖动不算拖动，仍算点击
+  if(!vDrag.moved){ vDrag.moved=true; rate=0; v.playbackRate=1; v.pause();
+                    document.body.classList.add("scrub"); }
+  // 拖动灵敏度：整个视频宽度 ≈ 10 秒，慢速精细刷帧
+  seekTo(vDrag.t + dx/VW.clientWidth*10);
+});
+const endVDrag=e=>{
+  // 完成框选 → 建一条手动 track，落下第一个关键帧
+  if(S.rubber){
+    const rb=S.rubber; S.rubber=null;
+    try{ VW.releasePointerCapture(e.pointerId); }catch{}
+    const [vx,vy]=toVid(e);
+    const w=Math.abs(vx-rb.vx0), h=Math.abs(vy-rb.vy0);
+    if(w<10||h<10){ draw(); return; }               // 太小视为误触
+    pushUndo();
+    const id=String(S.mid--);
+    S.manual[id]={cat:S.cat||cats()[0]||"未知猫1",
+                  keys:[{t:snap(v.currentTime),box:[(vx+rb.vx0)/2,(vy+rb.vy0)/2,w,h]}]};
+    S.selM=id; S.draw=false; document.body.classList.remove("draw");
+    bBox.classList.remove("on"); render(); return;
+  }
+  if(!vDrag)return;
+  const d=vDrag; vDrag=null;
+  document.body.classList.remove("scrub");
+  try{ VW.releasePointerCapture(e.pointerId); }catch{}
+  if(d.kind==="box"){ render(); return; }           // 关键帧已在 move 里落好
+  if(d.moved){ if(d.playing) v.play(); return; }     // 拖过了就不当点击处理
+  // 原地点击：选中框里的猫（手动框优先，它在最上层）
+  const r=ov.getBoundingClientRect(), sx=S.vw/ov.width, sy=S.vh/ov.height;
+  const x=(e.clientX-r.left)*sx, y=(e.clientY-r.top)*sy, t=v.currentTime;
+  for(const id in S.manual){
+    const mb=manualBoxAt(S.manual[id],t); if(!mb) continue;
+    const [cx,cy,w,h]=mb.box;
+    if(Math.abs(x-cx)<w/2 && Math.abs(y-cy)<h/2){
+      S.selM=id; S.cat=S.manual[id].cat; render(); return;
+    }
+  }
+  S.selM=null;
+  // 点检测框 → 选中那条 track（多个框重叠时选最小的，通常是想点的那个）
+  let best=null, bestArea=1e18;
+  for(const k in S.tracks){
+    const tr=S.tracks[k], b=boxAt(tr,t); if(!b) continue;
+    const [cx,cy,w,h]=b;
+    if(Math.abs(x-cx)<w/2 && Math.abs(y-cy)<h/2 && w*h<bestArea){ best=k; bestArea=w*h; }
+  }
+  if(best!=null){
+    const tr=S.tracks[best];
+    S.selTrack=best; S.cat=tr.cat;
+    const iv=actionAt(tr.cat,t); S.sel=iv||null;
+    render(); return;
+  }
+  S.selTrack=null;
+  render();
+};
+VW.addEventListener("pointerup",endVDrag);
+VW.addEventListener("pointercancel",endVDrag);
+
+// ---- 时间轴 ----
+function render(){
+  const W=Math.max(S.dur*S.pps,300)+LW, all=cats();
+  rulerEl.style.width=W+"px"; rulerEl.innerHTML="";
+  // 刻度间隔随缩放自适应：目标是每格约 70px，否则缩小后刻度会糊成一片
+  const nice=[1,2,5,10,15,30,60,120,300,600];
+  const step=nice.find(s=>s*S.pps>=70) || nice[nice.length-1];
+  for(let t=0;t<=S.dur;t+=step){
+    const e=document.createElement("div"); e.className="tick";
+    e.style.left=(LW+t*S.pps)+"px"; e.textContent=fmt(t); rulerEl.appendChild(e);
+  }
+  lanesEl.style.width=W+"px"; lanesEl.innerHTML="";
+  // 每只猫两条轨：上=自动检测的动作区间，下=人工补的框。
+  // 分开是为了能直接对比「系统认到什么」vs「我补了什么」，也免得关键帧菱形挤在动作轨上。
+  let y=0; const laneY={};
+  for(const c of all){
+    laneY[c]={auto:y};
+    const lane=document.createElement("div");
+    lane.className="lane"+(c===S.cat?" on":"");
+    lane.dataset.cat=c;             // 跨猫拖拽按 Y 坐标找目标轨道用
+    lane.onclick=e=>{ if(!e.target.closest(".blk")){S.cat=c; S.selM=null; S.selTrack=null; render();} };
+    const nm=document.createElement("div"); nm.className="lname";
+    const sw=document.createElement("div"); sw.className="sw";
+    sw.style.background=catColor(c,all);
+    nm.append(sw,document.createTextNode(c)); lane.appendChild(nm);
+    for(const iv of S.ivs.filter(x=>x.cat===c)) lane.appendChild(mkBlk(iv,all));
+    lanesEl.appendChild(lane); y+=34;
+
+    laneY[c].man=y;
+    const ml=document.createElement("div");
+    ml.className="lane man"+(c===S.cat?" on":"");
+    ml.dataset.cat=c;
+    ml.onclick=e=>{ if(!e.target.closest(".mbar")&&!e.target.closest(".kf")){S.cat=c;render();} };
+    const mn=document.createElement("div"); mn.className="lname sub";
+    mn.textContent="↳ 人工框"; ml.appendChild(mn);
+    for(const id in S.manual){
+      const mt=S.manual[id]; if(mt.cat!==c||!mt.keys.length) continue;
+      ml.appendChild(mkMBar(id,mt,all));
+    }
+    lanesEl.appendChild(ml); y+=26;
+  }
+  const H=y;
+  const p=document.createElement("div"); p.className="ph"; p.id="ph";
+  p.style.height=H+"px"; lanesEl.appendChild(p);
+  // 关键帧菱形：画在该猫的「人工框」轨上
+  for(const id in S.manual){
+    const mt=S.manual[id], ly=laneY[mt.cat]; if(!ly) continue;
+    for(const k of mt.keys){
+      const d=document.createElement("div");
+      d.className="kf"+(Math.abs(k.t-v.currentTime)<0.08?" now":"");
+      d.style.left=(LW+k.t*S.pps)+"px"; d.style.top=(ly.man+13)+"px";
+      d.title=`关键帧 ${k.t.toFixed(1)}s（点击跳转）`;
+      d.onclick=ev=>{ev.stopPropagation(); v.currentTime=k.t; S.selM=id; render();};
+      lanesEl.appendChild(d);
+    }
+  }
+  // 选中区间的入/出点标记
+  if(S.sel){
+    for(const [k,cls] of [["start","i"],["end","o"]]){
+      const m=document.createElement("div"); m.className="mk "+cls;
+      m.style.left=(LW+S.sel[k]*S.pps)+"px"; m.style.height=H+"px";
+      lanesEl.appendChild(m);
+    }
+  }
+  ph();
+  catsEl.innerHTML="";
+  all.forEach((c,i)=>{
+    const b=document.createElement("div"); b.className="catbtn"+(c===S.cat?" on":"");
+    b.onclick=()=>{S.cat=c;render();};
+    const sw=document.createElement("div"); sw.className="sw"; sw.style.background=catColor(c,all);
+    const n=S.ivs.filter(x=>x.cat===c).length;
+    b.append(sw,document.createTextNode(`${i+1}. ${c}`),
+      Object.assign(document.createElement("span"),{className:"pill",textContent:n+" 段"}));
+    // 并存冲突警示：同一帧两个框却同名 = 一定是两只猫，给个一键拆开
+    const cf=catConflict(c);
+    if(cf){
+      const w=document.createElement("button");
+      w.textContent="⚠ 拆开"; w.title=`#${cf[0]} 和 #${cf[1]} 有 ${cf[2].toFixed(0)}s 同时出现，不可能是同一只猫`;
+      w.style.cssText="margin-left:6px;padding:1px 7px;font-size:11px;background:#a3600d;border-color:#a3600d;color:#fff";
+      w.onclick=ev=>{ ev.stopPropagation(); autoSplitConflicts(c); };
+      b.appendChild(w);
+    }
+    // 删除猫：两次点击确认（不用浏览器弹窗），误删可 ⌘Z 撤销
+    const del=document.createElement("button");
+    const arm = window.__delArm===c;
+    del.textContent=arm?"确认删除?":"✕";
+    del.style.cssText="margin-left:auto;padding:1px 7px;font-size:11px;"
+      +(arm?"background:#a3273d;border-color:#a3273d;color:#fff":"");
+    del.title=arm?"再点一次删除该猫及其全部数据":"删除这只猫";
+    del.onclick=ev=>{
+      ev.stopPropagation();
+      if(window.__delArm===c){ window.__delArm=null; deleteCat(c); }
+      else { window.__delArm=c; clearTimeout(window.__delTimer);
+             window.__delTimer=setTimeout(()=>{window.__delArm=null;render();},3000);
+             render(); }
+    };
+    b.appendChild(del);
+    catsEl.appendChild(b);
+  });
+  // 新建猫：两只猫被错并成同一 ID 时，建个新导轨把其中一只的区间拖过去
+  const nr=document.createElement("div"); nr.className="row"; nr.style.marginTop="8px";
+  nr.innerHTML=`<input id="newcatName" type="text" placeholder="新猫名" style="width:104px">
+    <button id="addCat">＋ 新建猫</button>`;
+  catsEl.appendChild(nr);
+  nr.querySelector("#addCat").onclick=()=>{
+    let n=nr.querySelector("#newcatName").value.trim();
+    if(!n){ let i=1; while(cats().includes("新猫"+i)) i++; n="新猫"+i; }
+    if(cats().includes(n)){ statEl.textContent=`「${n}」已存在`; return; }
+    pushUndo();
+    S.extraCats.push(n); S.cat=n; render();
+    statEl.textContent=`已新建「${n}」导轨 → 把色块/人工框竖着拖过去即可换猫`;
+  };
+  statEl.textContent=`${S.ivs.length} 区间 · ${all.length} 猫 · ${S.ivs.filter(i=>i.need_vision).length} 待细分`;
+  guide(); edit(); draw();
+}
+function mkBlk(iv,all){
+  const b=document.createElement("div");
+  b.className="blk"+(S.sel===iv?" sel":"")+
+    ((iv.need_vision||(iv.confidence!=null&&iv.confidence<0.5))?" flag":"");
+  b.style.left=(LW+iv.start*S.pps)+"px";
+  b.style.width=Math.max(iv.end-iv.start,0.05)*S.pps+"px";
+  b.style.background=colorOf(iv.action);
+  b.textContent=iv.action; b.title=`${iv.cat} ${iv.action} ${iv.start.toFixed(1)}-${iv.end.toFixed(1)}s`;
+  const l=document.createElement("div"); l.className="h l";
+  const r=document.createElement("div"); r.className="h r";
+  b.append(l,r);
+  b.onpointerdown=e=>drag(e,iv,b,"move");
+  l.onpointerdown=e=>{e.stopPropagation();drag(e,iv,b,"l");};
+  r.onpointerdown=e=>{e.stopPropagation();drag(e,iv,b,"r");};
+  return b;
+}
+function mkMBar(id,mt,all){
+  const t0=mt.keys[0].t, t1=mt.keys[mt.keys.length-1].t;
+  const b=document.createElement("div");
+  b.className="mbar"+(S.selM===id?" sel":"");
+  b.style.left=(LW+t0*S.pps)+"px";
+  b.style.width=Math.max((t1-t0)*S.pps, 6)+"px";
+  b.style.background=catColor(mt.cat,all);
+  // 已 SAM2 追踪的用亮实心 + ✓，未追踪的半透明，一眼看出哪段已经补好
+  if(mt.track){ b.style.opacity=1; b.style.outline="1px solid #fff"; }
+  b.title=`人工框 ${t0.toFixed(1)}→${t1.toFixed(1)}s · ${mt.keys.length} 个关键帧`
+    +(mt.track?` · ✓已SAM2追踪 ${mt.track.length} 帧`:"（拖动可整体平移）");
+  b.onpointerdown=e=>{
+    e.stopPropagation();
+    S.selM=id; S.cat=mt.cat; S.sel=null; render();
+    pushUndo();
+    // 横拖=整体平移时间；竖拖到别的猫的「人工框」轨=整条换猫（连同它的动作段）
+    const x0=e.clientX, y0=e.clientY, ts=mt.keys.map(k=>k.t);
+    let target=null;
+    const mv=ev=>{
+      const dt=(ev.clientX-x0)/S.pps;
+      mt.keys.forEach((k,i)=>{ k.t=Math.max(0,Math.min(S.dur,Math.round((ts[i]+dt)*10)/10)); });
+      target=null;
+      if(Math.abs(ev.clientY-y0)>15){
+        const c=laneCatAt(ev.clientY,true);
+        if(c && c!==mt.cat) target=c;
+      }
+      render();               // render 会重建轨道，高亮要在其后补
+      markDrop(target,true);
+    };
+    const up=()=>{ window.removeEventListener("pointermove",mv);
+                   window.removeEventListener("pointerup",up);
+      markDrop(null);
+      if(target){
+        mt.cat=target; S.cat=target;
+        // 它在动作轨上的动作段一起跟过去，否则框和动作分家
+        S.ivs.forEach(iv=>{ if(iv.track_id===+id) iv.cat=target; });
+        statEl.textContent=`已把人工框整条移到 ${target}（动作段一并带走）`;
+      }
+      render(); };
+    window.addEventListener("pointermove",mv); window.addEventListener("pointerup",up);
+  };
+  return b;
+}
+
+// ---- 跨猫拖拽：按 Y 坐标找目标轨道 ----
+// 两只猫被错并成同一 ID 时，把色块/人工框竖着拖到另一只猫的轨道即可改归属。
+function laneCatAt(clientY, man){
+  for(const ln of lanesEl.querySelectorAll(man?".lane.man":".lane:not(.man)")){
+    const r=ln.getBoundingClientRect();
+    if(clientY>=r.top && clientY<=r.bottom) return ln.dataset.cat;
+  }
+  return null;
+}
+function markDrop(cat, man){
+  lanesEl.querySelectorAll(".lane").forEach(ln=>ln.classList.toggle("drop",
+    cat!=null && ln.dataset.cat===cat && ln.classList.contains("man")===!!man));
+}
+
+let D=null;
+function drag(e,iv,el,mode){
+  // 注意：拖拽开始时绝不能 render()——它会把正在拖的这个元素销毁重建，
+  // 指针捕获挂在孤儿节点上，后续 pointermove 全部丢失（踩过：拖拽整个失灵）。
+  // 选中态先用 class 轻量标记，松手后 up() 里再做完整 render。
+  S.sel=iv; S.cat=iv.cat;
+  pushUndo();
+  lanesEl.querySelectorAll(".blk.sel").forEach(x=>x.classList.remove("sel"));
+  el.classList.add("sel");
+  D={iv,el,mode,x0:e.clientX,y0:e.clientY,s0:iv.start,e0:iv.end,target:null};
+  window.addEventListener("pointermove",mv);
+  window.addEventListener("pointerup",up);
+}
+function mv(e){
+  if(!D)return;
+  const dt=(e.clientX-D.x0)/S.pps, sn=x=>Math.round(x*10)/10;
+  const {iv,s0,e0,mode}=D;
+  if(mode==="move"){const w=e0-s0; iv.start=Math.max(0,sn(s0+dt)); iv.end=iv.start+w;}
+  else if(mode==="l") iv.start=Math.min(sn(Math.max(0,s0+dt)),iv.end-0.1);
+  else iv.end=Math.max(sn(Math.min(S.dur,e0+dt)),iv.start+0.1);
+  D.el.style.left=(LW+iv.start*S.pps)+"px";
+  D.el.style.width=Math.max(iv.end-iv.start,0.05)*S.pps+"px";
+  // 竖向拖过半条轨道 → 进入跨猫模式，高亮目标轨
+  D.target=null;
+  if(mode==="move" && Math.abs(e.clientY-D.y0)>17){
+    const c=laneCatAt(e.clientY,false);
+    if(c && c!==iv.cat) D.target=c;
+  }
+  markDrop(D.target,false);
+}
+function up(e){ if(!D)return;
+  window.removeEventListener("pointermove",mv);
+  window.removeEventListener("pointerup",up);
+  const {iv,target}=D; D=null; markDrop(null);
+  if(target){ iv.cat=target; S.cat=target;
+    statEl.textContent=`已把「${iv.action} ${iv.start.toFixed(1)}→${iv.end.toFixed(1)}s」移到 ${target}`; }
+  render(); }
+
+function ph(){
+  const p=document.getElementById("ph"); if(!p)return;
+  const x=LW+v.currentTime*S.pps; p.style.left=x+"px";
+  const w=sc.clientWidth, l=sc.scrollLeft;
+  if(x<l+LW||x>l+w-40) sc.scrollLeft=x-w*0.4;
+}
+// ---- 鼠标拖动擦洗（scrubbing）----
+// 在标尺/泳道空白处按下并拖动，播放头跟着鼠标走，像剪辑软件一样刷帧。
+let scrubbing=false, wasPlaying=false;
+const seekTo=t=>{
+  t=Math.max(0,Math.min(S.dur,t));
+  // fastSeek 只找最近关键帧，擦洗时更跟手；不支持就退回精确 seek
+  if(v.fastSeek) { try{ v.fastSeek(t); }catch{ v.currentTime=t; } }
+  else v.currentTime=t;
+  tick();
+};
+const tAt=clientX=>{
+  const r=lanesEl.getBoundingClientRect();
+  return (clientX-r.left-LW)/S.pps;
+};
+sc.addEventListener("pointerdown",e=>{
+  if(e.target.closest(".blk"))return;      // 拖色块是改区间，不是擦洗
+  scrubbing=true; wasPlaying=!v.paused; rate=0; v.playbackRate=1; v.pause();
+  document.body.classList.add("scrub");
+  sc.setPointerCapture(e.pointerId);
+  seekTo(tAt(e.clientX));
+});
+sc.addEventListener("pointermove",e=>{ if(scrubbing) seekTo(tAt(e.clientX)); });
+const endScrub=e=>{
+  if(!scrubbing)return;
+  scrubbing=false; document.body.classList.remove("scrub");
+  try{ sc.releasePointerCapture(e.pointerId); }catch{}
+  // 擦洗后做一次精确 seek，抵消 fastSeek 的关键帧对齐误差
+  v.currentTime=Math.max(0,Math.min(S.dur,tAt(e.clientX)));
+  if(wasPlaying) v.play();
+};
+sc.addEventListener("pointerup",endScrub);
+sc.addEventListener("pointercancel",endScrub);
+
+// ---- 补框分步引导 ----
+// 用户反馈「不好上手」：光有功能不够，得让界面在每一步告诉你下一步做什么。
+function guide(){
+  const g=document.getElementById("guide");
+  const mt=S.selM?S.manual[S.selM]:null;
+  const r=mt?manualBoxAt(mt,v.currentTime):null;
+  let step=1, tip="";
+  if(S.draw){ step=2; tip="在猫身上按住鼠标拖出一个框（Esc 取消）"; }
+  else if(mt && r){
+    if(r.ghost){ step=4; tip="这个半透明点线框就是「幽灵框」——把它拖到猫现在的位置，松手即自动生成中间所有帧"; }
+    else if(r.onKey){ step=3; tip="✓ 这一帧已摆好。现在拖时间轴前进几秒，等猫走开一段距离"; }
+    else { step=5; tip="✓ 这是自动插值出来的帧。框要是没贴住猫，直接拖它修正即可（会自动加一个关键帧）"; }
+  } else if(mt){ step=3; tip="拖时间轴到关键帧附近"; }
+
+  const steps=[
+    ["① 在上方「猫」列表点选这只猫", 1],
+    ["② 按 B 进入补框模式", 2],
+    ["③ 在猫身上拖出一个框", 2],
+    ["④ 拖时间轴前进几秒", 3],
+    ["⑤ 拖动幽灵框到猫的新位置", 4],
+    ["⑥ 重复 ④⑤ 直到覆盖整段", 5],
+  ];
+  g.innerHTML=`<h3>补框怎么用（猫是动的，所以用关键帧）</h3>
+    <ol>${steps.map(([txt,s])=>
+      `<li class="${s===step?"now":(s<step?"done":"")}">${txt}</li>`).join("")}</ol>
+    ${tip?`<div class="tipbox">${tip}</div>`:""}
+    <div style="margin-top:6px;font-size:11px;color:var(--muted)">
+      只需在少数几个时刻把框摆对，中间几十上百帧自动插值——不用逐帧画。</div>`;
+}
+
+// ---- 编辑面板 ----
+function edit(){
+  // 选中一条检测轨迹时：拆分误并的 ID 用
+  if(S.selTrack!=null && S.tracks[S.selTrack]){
+    const tr=S.tracks[S.selTrack], all=cats();
+    const t0=tr.t[0], t1=tr.t[tr.t.length-1];
+    const others=all.filter(c=>c!==tr.cat);
+    edEl.innerHTML=`<h3>检测轨迹 #${S.selTrack}</h3>
+      <div class="row"><span class="pill" style="background:${catColor(tr.cat,all)};color:#0b0d10">${tr.cat}</span>
+        <span class="pill">${t0.toFixed(1)}→${t1.toFixed(1)}s</span>
+        <span class="pill">${tr.t.length} 帧</span></div>
+      <div style="color:var(--muted);font-size:12px;margin:6px 0">
+        若这个框和同名的另一个框其实是<b>两只猫</b>，把它划给别的猫即可拆开：</div>
+      <div class="row"><label>划给</label><select id="tcat">
+        <option value="">选择…</option>
+        ${others.map(c=>`<option>${c}</option>`).join("")}
+        <option value="__new__">＋ 新建猫…</option></select></div>
+      <div class="row"><button id="tgo">跳到此轨迹起点</button>
+        <button id="tclr">取消选中</button></div>`;
+    tcat.onchange=e=>{
+      let c=e.target.value; if(!c) return;
+      if(c==="__new__"){ let i=1; while(cats().includes("新猫"+i)) i++; c="新猫"+i; }
+      reassignTrack(S.selTrack, c); S.selTrack=null; render();  // 名字可之后在猫列表改
+    };
+    tgo.onclick=()=>{ v.currentTime=t0; };
+    tclr.onclick=()=>{ S.selTrack=null; render(); };
+    return;
+  }
+  // 手动框选中时，面板切成关键帧编辑
+  if(S.selM && S.manual[S.selM]){
+    const mt=S.manual[S.selM], all=cats(), t=snap(v.currentTime);
+    const r=manualBoxAt(mt,t);
+    const aiv=manualActionIv(S.selM,t);   // 当前播放头所在的动作段（如果标过）
+    edEl.innerHTML=`<h3>手动框（关键帧插值）</h3>
+      <div class="row"><label>猫</label><select id="mc">${all.map(c=>`<option ${c===mt.cat?"selected":""}>${c}</option>`).join("")}</select></div>
+      <div class="row"><label>动作</label><select id="ma">
+        <option value="" ${!aiv?"selected":""}>（未标注）</option>
+        ${LABELS.map(l=>`<option ${aiv&&aiv.action===l?"selected":""}>${l}</option>`).join("")}</select>
+        ${aiv?`<span class="pill" style="background:${colorOf(aiv.action)};color:#0b0d10">${aiv.start.toFixed(1)}→${aiv.end.toFixed(1)}s</span>`:""}</div>
+      <div class="row"><span class="pill">${mt.keys.length} 关键帧</span>
+        <span class="pill">${mt.keys[0].t.toFixed(1)}→${mt.keys[mt.keys.length-1].t.toFixed(1)}s</span>
+        <span class="pill">${r?(r.tracked?"追踪帧":(r.onKey?"● 关键帧":"┈ 插值帧")):"范围外"}</span></div>
+      <div class="row"><button id="mk">在此落关键帧</button><button id="mrm">删除此关键帧</button></div>
+      <div class="row"><button id="msam" class="primary" ${mt.keys.length<2?"disabled":""}>
+        ✨ SAM2 追踪（首尾之间）</button></div>
+      <div class="row"><button id="mdel">删除整个框</button></div>
+      <div style="color:var(--muted);font-size:11px;margin-top:6px">
+        选「动作」后会在<b>上方动作轨</b>生成一段；若中途动作变了（如前坐下后抓挠），
+        点那段按 <b>S</b> 在播放头拆分，再分别改标签。</div>`;
+    mc.onchange=e=>{ const nc=e.target.value; pushUndo();
+      S.ivs.forEach(iv=>{ if(iv.track_id===+S.selM) iv.cat=nc; });  // 关联动作段同步改名
+      mt.cat=nc; S.cat=nc; render(); };
+    ma.onchange=e=>{ if(e.target.value) setManualAction(S.selM,e.target.value); };
+    mk.onclick=()=>{ const b=manualBoxAt(mt,t); if(b){pushUndo();putKey(mt,t,b.box);render();} };
+    mrm.onclick=()=>{ const i=mt.keys.findIndex(k=>Math.abs(k.t-t)<0.08);
+      if(i>=0&&mt.keys.length>1){pushUndo();mt.keys.splice(i,1);render();} };
+    mdel.onclick=()=>{ pushUndo(); delete S.manual[S.selM]; S.selM=null; render(); };
+    if(mt.keys.length>=2) msam.onclick=()=>runSam(S.selM);
+    return;
+  }
+  const iv=S.sel;
+  if(!iv){ edEl.innerHTML='<h3>选中区间</h3><div style="color:var(--muted)">点色块或视频里的框来选中</div>'; return; }
+  const all=cats();
+  edEl.innerHTML=`<h3>选中区间</h3>
+    <div class="row"><label>动作</label><select id="ea">${LABELS.map(l=>`<option ${l===iv.action?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div class="row"><label>猫</label><select id="ec">${all.map(c=>`<option ${c===iv.cat?"selected":""}>${c}</option>`).join("")}</select></div>
+    <div class="row"><input id="en" type="text" placeholder="改名/新猫名" style="width:120px"><button id="eb">应用</button></div>
+    <div class="row"><label>起</label><input id="es" type="number" step="0.1" value="${iv.start.toFixed(1)}">
+      <label>止</label><input id="ee" type="number" step="0.1" value="${iv.end.toFixed(1)}"></div>
+    <div class="row"><span class="pill">${iv.source||"rules"}</span>
+      <span class="pill" style="background:${colorOf(iv.action)};color:#0b0d10">${(iv.confidence??0).toFixed(2)}</span>
+      <span class="pill">${(iv.end-iv.start).toFixed(1)}s</span></div>
+    <div class="row"><button id="eg">跳到起点</button></div>`;
+  ea.onchange=e=>{pushUndo();iv.action=e.target.value;render();};
+  ec.onchange=e=>{pushUndo();iv.cat=e.target.value;S.cat=iv.cat;render();};
+  eb.onclick=()=>{ const n=en.value.trim(); if(!n)return; pushUndo();
+    // 改名：把这只猫的所有区间一起改，避免只改一段造成割裂
+    const old=iv.cat; S.ivs.forEach(x=>{if(x.cat===old)x.cat=n;});
+    for(const k in S.tracks) if(S.tracks[k].cat===old) S.tracks[k].cat=n;
+    S.cat=n; render(); };
+  es.onchange=e=>{pushUndo();iv.start=Math.min(Math.max(0,+e.target.value),iv.end-0.1);render();};
+  ee.onchange=e=>{pushUndo();iv.end=Math.max(Math.min(S.dur,+e.target.value),iv.start+0.1);render();};
+  eg.onclick=()=>{v.currentTime=iv.start;};
+}
+
+// ---- 撤销 / 重做（快照栈）----
+// 每次改动前把可变数据整体深拷贝入栈。比逐操作写逆变换省心且不会漏：
+// 拆分/拖拽/换猫/SAM2/删猫……任何操作都能一键回退。
+// S.tracks 也要进快照：删猫、改猫名会动它（约 0.4MB，序列化几毫秒，可接受）。
+const hist={undo:[],redo:[]};
+const _dump=()=>JSON.stringify({ivs:S.ivs,manual:S.manual,extraCats:S.extraCats,tracks:S.tracks});
+// 脏标记：有没保存的修改。pushUndo 是所有修改操作的必经之路，在这里标脏最不会漏。
+function setDirty(d){
+  S.dirty=d;
+  const b=document.getElementById("bSave");
+  if(b){ b.textContent=d?"保存 ●":"保存"; b.title=d?"有未保存的修改（每分钟自动保存）":"已保存"; }
+}
+function pushUndo(){
+  hist.undo.push(_dump());
+  if(hist.undo.length>30) hist.undo.shift();
+  hist.redo.length=0;
+  setDirty(true);
+}
+function _restore(str){
+  const d=JSON.parse(str);
+  S.ivs=d.ivs; S.manual=d.manual; S.extraCats=d.extraCats; S.tracks=d.tracks;
+  S.sel=null; S.selM=null;    // 旧对象引用已失效，必须清掉
+  render();
+}
+function undo(){
+  if(!hist.undo.length){ statEl.textContent="没有可撤销的操作"; return; }
+  hist.redo.push(_dump());
+  _restore(hist.undo.pop());
+  setDirty(true);     // 撤销也是状态变化，同样需要落盘
+  statEl.textContent=`已撤销（还可撤 ${hist.undo.length} 步）`;
+}
+function redo(){
+  if(!hist.redo.length){ statEl.textContent="没有可重做的操作"; return; }
+  hist.undo.push(_dump());
+  _restore(hist.redo.pop());
+  setDirty(true);
+  statEl.textContent="已重做";
+}
+
+// ---- 并存约束：同一帧出现两个框 = 一定是两只不同的猫（硬规则）----
+// 检查某只猫名下有没有「时间重叠」的两条检测轨迹。有 = 物理不可能，必是误并。
+function catConflict(cat){
+  const trs=Object.entries(S.tracks).filter(([k,t])=>t.cat===cat)
+    .map(([k,t])=>({k, t0:t.t[0], t1:t.t[t.t.length-1]}));
+  for(let i=0;i<trs.length;i++) for(let j=i+1;j<trs.length;j++){
+    const ov=Math.min(trs[i].t1,trs[j].t1)-Math.max(trs[i].t0,trs[j].t0);
+    if(ov>0.5) return [trs[i].k, trs[j].k, ov];
+  }
+  return null;
+}
+// 把某只猫名下所有并存冲突的 track 逐个拆成新猫，一键分开
+function autoSplitConflicts(cat){
+  pushUndo();
+  let n=0, guard=0;
+  while(guard++<50){
+    const c=catConflict(cat); if(!c) break;
+    // 把冲突对里较晚出现的那条拆到新猫
+    const [a,b]=c;
+    const later = S.tracks[a].t[0]>=S.tracks[b].t[0] ? a : b;
+    let i=1; while(cats().includes("新猫"+i)) i++;
+    const nc="新猫"+i;
+    S.tracks[later].cat=nc;
+    S.ivs.forEach(iv=>{ if(String(iv.track_id)===String(later)) iv.cat=nc; });
+    n++;
+  }
+  render();
+  statEl.textContent=n?`已按并存约束拆出 ${n} 只新猫（名字可再改）`:`「${cat}」没有并存冲突`;
+}
+
+// ---- 拆分误并的 ID：把一条检测轨迹整体划给另一只猫 ----
+// 自动归并可能把两只并存的猫错并成一个 ID（外观太像/夜视无色）。
+// 每条 track 的框和区间都带原始 track_id，据此可精确地把其中一条拆出去。
+function reassignTrack(tid, newCat){
+  // 并存约束保险：如果目标猫此刻已有一条和它时间重叠的 track，这俩不可能是同一只
+  const me=S.tracks[tid], a0=me.t[0], a1=me.t[me.t.length-1];
+  let clash=null;
+  for(const [k,t] of Object.entries(S.tracks)){
+    if(k===String(tid)||t.cat!==newCat) continue;
+    if(Math.min(a1,t.t[t.t.length-1])-Math.max(a0,t.t[0])>0.5){ clash=k; break; }
+  }
+  pushUndo();
+  if(S.tracks[tid]) S.tracks[tid].cat=newCat;
+  S.ivs.forEach(iv=>{ if(String(iv.track_id)===String(tid)) iv.cat=newCat; });
+  S.cat=newCat;
+  render();
+  statEl.textContent=clash
+    ? `⚠ 划归「${newCat}」了，但它和 #${clash} 在同一时刻都有框——不可能是同一只猫，请核对`
+    : `已把检测轨迹 #${tid} 划归「${newCat}」`;
+}
+
+// ---- 删除猫 ID ----
+// 该猫的区间/人工框/自动轨迹全部删除；两次点击确认，避免误删（可 ⌘Z 找回）。
+function deleteCat(name){
+  pushUndo();
+  S.ivs=S.ivs.filter(x=>x.cat!==name);
+  for(const id of Object.keys(S.manual)) if(S.manual[id].cat===name) delete S.manual[id];
+  for(const k of Object.keys(S.tracks)) if(S.tracks[k].cat===name) delete S.tracks[k];
+  S.extraCats=S.extraCats.filter(c=>c!==name);
+  S.sel=null; S.selM=null;
+  if(S.cat===name) S.cat=cats()[0]||null;
+  render();
+  statEl.textContent=`已删除「${name}」及其全部数据（误删按 ⌘Z 撤销）`;
+}
+
+// ---- 操作 ----
+const snap=t=>Math.round(t*10)/10;
+function setIn(){ if(!S.sel)return; pushUndo(); S.sel.start=Math.min(snap(v.currentTime),S.sel.end-0.1); render(); }
+function setOut(){ if(!S.sel)return; pushUndo(); S.sel.end=Math.max(snap(v.currentTime),S.sel.start+0.1); render(); }
+function newIv(){
+  pushUndo();
+  const c=S.cat||cats()[0]||"cat1", t=snap(v.currentTime);
+  const tid=(Object.entries(S.tracks).find(([k,x])=>x.cat===c)||[-1])[0];
+  const iv={_id:S.uid++,track_id:+tid,cat:c,action:"静止",start:t,
+    end:Math.min(S.dur,t+3),confidence:1,need_vision:false,source:"manual"};
+  S.ivs.push(iv); S.sel=iv; render();
+}
+function splitIv(){
+  const iv=S.sel; if(!iv){ statEl.textContent="先点一个动作条再按 S 拆分"; return; }
+  const t=snap(v.currentTime);
+  if(t<=iv.start+0.05||t>=iv.end-0.05){
+    statEl.textContent="把播放头移到动作条中间再拆分"; return; }
+  pushUndo();
+  const r={...iv,_id:S.uid++,start:t,source:"manual"};
+  iv.end=t;
+  S.ivs.push(r);
+  S.sel=r;      // 选中后半段：拆分通常是「从这里起变成新动作」，方便立刻改标签
+  statEl.textContent=`已在 ${t.toFixed(1)}s 拆分 → 右侧给后半段选新动作`;
+  render();
+}
+
+// ---- 人工框的动作：用一个关联的动作区间承载（track_id = 人工框负 id）----
+// 这样人工框的动作和自动检测的动作条走同一套：都能在动作轨上拆分、改标签。
+function manualRange(mt){
+  const s=(mt.track&&mt.track.length)?mt.track:mt.keys;
+  return [s[0].t, s[s.length-1].t];
+}
+function manualActionIv(id,t){
+  return S.ivs.find(iv=>iv.track_id===+id && t>=iv.start && t<=iv.end);
+}
+function setManualAction(id,action){
+  const mt=S.manual[id]; if(!mt)return;
+  pushUndo();
+  const t=snap(v.currentTime);
+  const iv=manualActionIv(id,t);
+  if(iv){ iv.action=action; iv.cat=mt.cat; S.sel=iv; render(); return; }
+  if(S.ivs.some(x=>x.track_id===+id)){
+    statEl.textContent="这段已拆成多段，请把播放头移到某一段上再改动作"; return; }
+  const [s,e]=manualRange(mt);   // 首次标动作：创建覆盖整个框时间范围的区间
+  S.ivs.push({_id:S.uid++,track_id:+id,cat:mt.cat,action,start:s,end:e,
+    confidence:1,need_vision:false,source:"manual"});
+  statEl.textContent="动作已加到上方动作轨，可点它按 S 拆分成多段";
+  render();
+}
+function delIv(){ if(!S.sel)return; pushUndo(); S.ivs=S.ivs.filter(x=>x!==S.sel); S.sel=null; render(); }
+const step=n=>{ v.pause(); v.currentTime=Math.max(0,Math.min(S.dur,v.currentTime+n/S.fps)); };
+
+// J/K/L 剪辑软件式变速
+let rate=0;
+function shuttle(dir){
+  if(dir===0){ rate=0; v.pause(); v.playbackRate=1; }
+  else {
+    rate = (Math.sign(rate)===dir) ? rate*2 : dir;      // 同向连按加速
+    rate = Math.max(-16,Math.min(16,rate));
+    if(rate>0){ v.playbackRate=Math.min(rate,16); v.play(); }
+    else { v.pause(); revPlay(); }                       // 倒放：浏览器不支持负速率
+  }
+  document.getElementById("rate").textContent=(rate||1)+"x";
+}
+let revT=null;
+function revPlay(){
+  clearInterval(revT);
+  revT=setInterval(()=>{ if(rate>=0){clearInterval(revT);return;}
+    v.currentTime=Math.max(0,v.currentTime+rate/30); if(v.currentTime<=0){clearInterval(revT);rate=0;}
+  },33);
+}
+bJ.onclick=()=>shuttle(-1); bK.onclick=()=>shuttle(0); bL.onclick=()=>shuttle(1);
+bPrev.onclick=()=>step(-1); bNext.onclick=()=>step(1);
+bIn.onclick=setIn; bOut.onclick=setOut; bNew.onclick=newIv;
+bSplit.onclick=splitIv; bDel.onclick=delIv;
+bSave.onclick=()=>save(false);   // 不能直接 =save：click 事件对象会被当成 auto 参数
+bDl.onclick=downloadJson;
+
+// ---- 缩放 ----
+// 滑块用对数刻度：线性刻度下低倍区间（看全长用）会被压成几个像素，没法调。
+const PPS_MIN=0.5, PPS_MAX=400;
+const toSlider=p=>Math.round(1000*Math.log(p/PPS_MIN)/Math.log(PPS_MAX/PPS_MIN));
+const fromSlider=v=>PPS_MIN*Math.pow(PPS_MAX/PPS_MIN, v/1000);
+
+function setZoom(pps, anchorT=null, anchorPx=null){
+  pps=Math.max(PPS_MIN,Math.min(PPS_MAX,pps));
+  // 缩放时让锚点时刻停在原来的屏幕位置——这才是剪辑软件的手感，
+  // 否则一缩放视野就飞走，得重新找位置。
+  if(anchorT===null){ anchorT=v.currentTime; anchorPx=sc.clientWidth/2; }
+  S.pps=pps; render();
+  sc.scrollLeft = LW + anchorT*S.pps - anchorPx;
+  zoom.value=toSlider(pps);
+  zLbl.textContent=(pps<10?pps.toFixed(1):Math.round(pps))+" px/s";
+}
+const fitPps=()=>Math.max(PPS_MIN,(sc.clientWidth-LW-8)/Math.max(S.dur,0.1));
+
+zoom.oninput=e=>setZoom(fromSlider(+e.target.value));
+zIn.onclick=()=>setZoom(S.pps*1.5);
+zOut.onclick=()=>setZoom(S.pps/1.5);
+zFit.onclick=()=>{ setZoom(fitPps(), 0, LW); sc.scrollLeft=0; };
+zSel.onclick=()=>{   // 缩放到选中区间，两侧留 15% 余量
+  if(!S.sel) return;
+  const d=Math.max(S.sel.end-S.sel.start,0.2);
+  setZoom((sc.clientWidth-LW-8)/(d*1.3), S.sel.start, LW+ (sc.clientWidth-LW)*0.15);
+};
+// 滚轮：默认横向滚动；按 Ctrl/⌘ 以光标为中心缩放
+sc.addEventListener("wheel",e=>{
+  if(e.ctrlKey||e.metaKey){
+    e.preventDefault();
+    const r=sc.getBoundingClientRect(), px=e.clientX-r.left;
+    const t=(sc.scrollLeft+px-LW)/S.pps;          // 光标下的时刻，缩放后保持不动
+    setZoom(S.pps*(e.deltaY<0?1.15:1/1.15), t, px);
+  } else if(Math.abs(e.deltaX)<Math.abs(e.deltaY)){
+    e.preventDefault(); sc.scrollLeft+=e.deltaY;  // 竖直滚轮 -> 横向滚动
+  }
+},{passive:false});
+
+document.addEventListener("keydown",e=>{
+  if(["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName))return;
+  // 追踪进行中：遮罩挡得住鼠标，但键盘照样会触发，得单独拦
+  if(samAbort){ if(e.key==="Escape") samAbort.abort(); e.preventDefault(); return; }
+  const k=e.key.toLowerCase();
+  // ⌘Z / Ctrl+Z 撤销，⇧⌘Z / Ctrl+Shift+Z 重做（优先级最高，先于单键快捷键）
+  if((e.metaKey||e.ctrlKey) && k==="z"){
+    e.preventDefault(); e.shiftKey?redo():undo(); return;
+  }
+  if(e.code==="Space"){e.preventDefault(); rate=0; v.playbackRate=1; v.paused?v.play():v.pause();}
+  else if(k==="j")shuttle(-1); else if(k==="k")shuttle(0); else if(k==="l")shuttle(1);
+  else if(k===",")step(-1); else if(k===".")step(1);
+  else if(k==="i")setIn(); else if(k==="o")setOut();
+  else if(k==="n")newIv(); else if(k==="s")splitIv();
+  else if(k==="b")toggleDraw();
+  else if(e.key==="Delete"||e.key==="Backspace"){
+    if(S.selM){ delete S.manual[S.selM]; S.selM=null; render(); } else delIv(); }
+  else if(e.key==="Escape"){ if(S.draw)toggleDraw(); S.rubber=null; S.selM=null; S.selTrack=null; render(); }
+  else if(e.key==="ArrowLeft")v.currentTime=Math.max(0,v.currentTime-1);
+  else if(e.key==="ArrowRight")v.currentTime=Math.min(S.dur,v.currentTime+1);
+  else if(/^[1-9]$/.test(e.key)){ const c=cats()[+e.key-1]; if(c){S.cat=c;render();} }
+});
+
+const toggleDraw=()=>{ S.draw=!S.draw; document.body.classList.toggle("draw",S.draw);
+  bBox.classList.toggle("on",S.draw); };
+bBox.onclick=toggleDraw;
+
+// ---- SAM2 追踪 ----
+// 用首尾两个关键帧当锚点，让 SAM2 补出中间每一帧。
+// SAM2 支持多帧提示，结束框会被一并考虑 —— 这正是消除单向追踪漂移的关键。
+let samAbort=null;
+const fmtEta=s=>s<60?`约 ${Math.ceil(s)} 秒`:`约 ${Math.floor(s/60)} 分 ${Math.ceil(s%60)} 秒`;
+function busyOn(sub){ bsub.textContent=sub; bfill.style.width="0%"; bpct.textContent="0%";
+  beta.textContent=""; document.getElementById("busy").classList.add("on"); }
+function busyOff(){ document.getElementById("busy").classList.remove("on"); }
+
+async function runSam(id){
+  const mt=S.manual[id]; if(!mt||mt.keys.length<2) return;
+  const a=mt.keys[0], b=mt.keys[mt.keys.length-1];
+  busyOn(`${a.t.toFixed(1)}s → ${b.t.toFixed(1)}s（共 ${(b.t-a.t).toFixed(1)} 秒视频）`);
+  samAbort=new AbortController();
+  const t0=performance.now();
+  let result=null, partial=false;
+  try{
+    const resp=await fetch("/track"+VQ,{method:"POST",signal:samAbort.signal,
+      headers:{"content-type":"application/json"},
+      body:JSON.stringify({t0:a.t,t1:b.t,box0:a.box,box1:b.box,stride:3})});
+    // 流式读取 NDJSON：每行一个 {progress} 或最后的 {result}
+    const rd=resp.body.getReader(), dec=new TextDecoder(); let buf="";
+    for(;;){
+      const {done,value}=await rd.read(); if(done) break;
+      buf+=dec.decode(value,{stream:true});
+      const lines=buf.split("\n"); buf=lines.pop();
+      for(const ln of lines){
+        if(!ln.trim()) continue;
+        const m=JSON.parse(ln);
+        if(m.progress){
+          const {done:d,total:tt,stage}=m.progress;
+          if(stage){ bsub.textContent=stage; continue; }
+          if(tt>0){
+            const p=d/tt; bfill.style.width=(p*100).toFixed(1)+"%";
+            bpct.textContent=`${d} / ${tt} 帧`;
+            const el=(performance.now()-t0)/1000;
+            if(d>2) beta.textContent="剩余 "+fmtEta(el/d*(tt-d));
+          }
+        } else if(m.result) result=m.result;
+      }
+    }
+  }catch(e){
+    if(e.name==="AbortError") partial=true;      // 用户点了停止
+    else { busyOff(); statEl.textContent="SAM2 出错: "+e.message; return; }
+  }
+  busyOff(); samAbort=null;
+  if(partial){ statEl.textContent="已停止追踪（保留原关键帧）"; return; }
+  if(!result||!result.ok){ statEl.textContent="SAM2 失败: "+(result?result.error:"无返回"); return; }
+  if(!result.keys.length){ statEl.textContent="SAM2 没追踪到目标"; return; }
+  // 追踪结果单独存 track，keys（人设的锚点）原样保留 —— 这是关键。
+  pushUndo();
+  mt.track=result.keys.map(k=>({t:k.t,box:k.box}));
+  statEl.textContent=`SAM2 完成：${result.keys.length} 帧已追踪（原 ${mt.keys.length} 个关键帧保留）`;
+  render();
+}
+document.getElementById("bstop").onclick=()=>{ if(samAbort) samAbort.abort(); };
+
+// 导出用的完整数据包（保存和下载共用同一份，保证两边内容一致）
+function payload(){
+  return {meta:{...S.meta,corrected:true},
+    // tracks 也要存：删猫/改猫名会动它，不存的话重新打开时被删的框会复活
+    tracks:S.tracks,
+    intervals:S.ivs.slice().sort((a,b)=>a.start-b.start||a.cat.localeCompare(b.cat))
+      .map(({_id,...r})=>r),
+    // 手动补的框以关键帧形式存下，后续可插值展开成逐帧标注用于微调检测器。
+    // 这些正是模型漏检的样本，微调价值最高。
+    manual_tracks:Object.fromEntries(Object.entries(S.manual).map(([k,m])=>
+      [k,{cat:m.cat,
+          keys:m.keys.map(x=>({t:+x.t.toFixed(2),box:x.box.map(n=>+n.toFixed(1))})),
+          // SAM2 稠密追踪结果单独存；微调检测器时用它逐帧展开。没追踪的框回退到 keys 插值。
+          track:m.track?m.track.map(x=>({t:+x.t.toFixed(2),box:x.box.map(n=>+n.toFixed(1))})):null}]))};
+}
+
+// 下载当前标注（含还没保存的改动——所见即所得）
+function downloadJson(){
+  const stem=(new URLSearchParams(location.search).get("v")||"result").replace(/\.[^.]+$/,"");
+  const blob=new Blob([JSON.stringify(payload(),null,2)],{type:"application/json"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download=stem+".corrected.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  statEl.textContent=`已下载 ${a.download}`+(S.dirty?"（含未保存的改动）":"");
+}
+
+let saving=false;
+async function save(auto=false){
+  if(saving) return;
+  saving=true;
+  const out=payload();
+  try{
+    const j=await (await fetch("/save"+VQ,{method:"POST",
+      headers:{"content-type":"application/json"},body:JSON.stringify(out)})).json();
+    if(j.ok){
+      setDirty(false);
+      const hh=new Date().toLocaleTimeString("zh-CN",{hour12:false});
+      statEl.textContent=(auto?`已自动保存 ${hh}`:`已保存 → ${j.path}`);
+    } else statEl.textContent="保存失败: "+j.error;
+  }catch(e){ statEl.textContent="保存失败: "+e.message; }
+  saving=false;
+}
+
+// ---- 自动保存：每 60 秒，仅在「有改动且不在手势中途」时触发 ----
+// 手势中途（正在拖色块/画框/SAM2 追踪）不存，免得把半截状态写进文件。
+setInterval(()=>{
+  if(S.dirty && !D && !vDrag && !S.rubber && !samAbort) save(true);
+}, 60000);
+
+// 有未保存修改时关闭/刷新页面，浏览器弹确认（防手滑关标签页）
+window.addEventListener("beforeunload",e=>{
+  if(S.dirty){ e.preventDefault(); e.returnValue=""; }
+});
+function fmt(t){ const m=Math.floor(t/60),s=(t%60); return m+":"+(s<10?"0":"")+s.toFixed(1); }
+</script>
+</body>
+</html>

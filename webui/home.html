@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>猫咪动作标注</title>
+<style>
+  :root{--bg:#0f1115;--panel:#181c23;--line:#2a2f3a;--text:#e8ebf0;--muted:#8b94a5;
+        --accent:#4c8dff;--ok:#3ddc84;--warn:#ffb020;}
+  *{box-sizing:border-box;}
+  body{margin:0;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);}
+  header{display:flex;align-items:center;gap:12px;padding:14px 22px;
+         background:var(--panel);border-bottom:1px solid var(--line);}
+  h1{font-size:17px;margin:0;font-weight:600;}
+  .wrap{max-width:960px;margin:0 auto;padding:22px;}
+  .bar{display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;}
+  button{background:#262c37;color:var(--text);border:1px solid var(--line);border-radius:6px;
+         padding:6px 12px;cursor:pointer;font-size:13px;}
+  button:hover{background:#313947;} button:disabled{opacity:.5;cursor:default;}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+  label.opt{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:13px;}
+  select,input[type=text]{background:#0d1016;color:var(--text);border:1px solid var(--line);
+     border-radius:6px;padding:5px 8px;font-size:13px;}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+        padding:14px 16px;margin-bottom:10px;display:flex;align-items:center;gap:14px;}
+  .vname{font-weight:600;flex:0 0 auto;min-width:150px;}
+  .meta{color:var(--muted);font-size:12px;flex:1;}
+  .tag{font-size:11px;padding:2px 9px;border-radius:10px;}
+  .tag.none{background:#2b323d;color:var(--muted);}
+  .tag.pre{background:#22304a;color:#8fb6ff;}
+  .tag.done{background:#1e3a2a;color:var(--ok);}
+  .acts{display:flex;gap:8px;flex:0 0 auto;}
+  .prog{margin-top:8px;}
+  .track{height:8px;border-radius:4px;background:#0d1016;border:1px solid var(--line);overflow:hidden;}
+  .track>i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s;}
+  .plabel{font-size:12px;color:var(--muted);margin-top:4px;}
+  .hint{color:var(--muted);font-size:12px;margin:14px 0;}
+  a.btn{text-decoration:none;}
+</style>
+</head>
+<body>
+<header>
+  <h1>🐈 猫咪动作标注</h1>
+  <span class="hint" style="margin:0">导入视频 → 预标注 → 人工标注，一站式</span>
+</header>
+<div class="wrap">
+  <div class="bar">
+    <button class="primary" id="up">＋ 导入视频</button>
+    <input type="file" id="file" accept="video/*" style="display:none">
+    <button id="impBtn">⬆ 导入 JSON</button>
+    <input type="file" id="impFile" accept=".json,application/json" style="display:none">
+    <button id="refresh">刷新</button>
+    <span style="flex:1"></span>
+    <label class="opt"><input type="checkbox" id="vlm"> 预标注时用 VLM 细分动作</label>
+    <select id="provider" title="VLM 厂商">
+      <option value="anthropic">Claude</option>
+      <option value="qwen" selected>通义千问</option>
+      <option value="glm">智谱</option>
+      <option value="doubao">豆包</option>
+      <option value="kimi">Kimi</option>
+      <option value="stepfun">阶跃</option>
+      <option value="siliconflow">硅基流动</option>
+    </select>
+  </div>
+  <div class="hint">
+    状态：<span class="tag none">未处理</span> 只有视频，未跑预标注 ·
+    <span class="tag pre">已预标注</span> 可开始人工纠错 ·
+    <span class="tag done">已纠错</span> 保存过纠错，可继续 / 用于微调
+  </div>
+  <div id="list"></div>
+</div>
+
+<script>
+const list=document.getElementById("list");
+let running=null;   // 正在预标注的视频名
+
+async function load(){
+  const {videos}=await (await fetch("/api/videos")).json();
+  list.innerHTML="";
+  if(!videos.length){ list.innerHTML='<div class="hint">video/ 目录还没有视频，点「导入视频」上传。</div>'; return; }
+  for(const v of videos){
+    const status = v.has_corrected?["done","已纠错"]:v.has_result?["pre","已预标注"]:["none","未处理"];
+    const el=document.createElement("div");
+    el.className="card";
+    el.innerHTML=`
+      <div class="vname">${v.name}</div>
+      <div class="meta">${v.size_mb} MB</div>
+      <span class="tag ${status[0]}">${status[1]}</span>
+      <div class="acts">
+        <button data-run="${v.name}" ${running?"disabled":""}>${v.has_result?"重新预标注":"预标注"}</button>
+        <a class="btn" href="/editor?v=${encodeURIComponent(v.name)}">
+          <button ${v.has_result?"class='primary'":"disabled title='先跑预标注'"}>人工标注 →</button></a>
+        ${v.has_result?`<a class="btn" href="/data?v=${encodeURIComponent(v.name)}"
+          download="${v.name.replace(/\.[^.]+$/,"")}${v.has_corrected?".corrected":""}.json">
+          <button title="${v.has_corrected?"下载人工纠错结果":"下载预标注结果"}">⬇ JSON</button></a>`:""}
+      </div>
+      <div class="prog" style="display:none;flex-basis:100%">
+        <div class="track"><i></i></div><div class="plabel"></div></div>`;
+    list.appendChild(el);
+  }
+  list.querySelectorAll("[data-run]").forEach(b=>b.onclick=()=>runPre(b.dataset.run, b.closest(".card")));
+}
+
+async function runPre(name, card){
+  if(running) return;
+  running=name;
+  document.querySelectorAll("[data-run]").forEach(b=>b.disabled=true);
+  const prog=card.querySelector(".prog"), fill=card.querySelector(".track>i"), lbl=card.querySelector(".plabel");
+  prog.style.display="block"; fill.style.width="0%"; lbl.textContent="启动…";
+  const vlm=document.getElementById("vlm").checked?1:0;
+  const provider=document.getElementById("provider").value;
+  const url=`/api/run?v=${encodeURIComponent(name)}&vlm=${vlm}&provider=${provider}`;
+  try{
+    const resp=await fetch(url,{method:"POST"});
+    const rd=resp.body.getReader(), dec=new TextDecoder(); let buf="";
+    for(;;){
+      const {done,value}=await rd.read(); if(done) break;
+      buf+=dec.decode(value,{stream:true});
+      const lines=buf.split("\n"); buf=lines.pop();
+      for(const ln of lines){ if(!ln.trim()) continue;
+        const m=JSON.parse(ln);
+        if(m.error){ lbl.textContent="出错："+m.error; fill.style.background="#ff5c7a"; }
+        else if(m.done_all){
+          fill.style.width="100%";
+          lbl.textContent=`完成：${m.n_intervals} 个区间 · ${m.report.hint||""}`;
+        } else {
+          const p=m.total?m.done/m.total:0;
+          fill.style.width=(p*100).toFixed(1)+"%";
+          lbl.textContent=m.msg||m.stage;
+        }
+      }
+    }
+  }catch(e){ lbl.textContent="请求失败："+e.message; }
+  running=null;
+  await load();   // 刷新状态（预标注→可标注）
+}
+
+// 上传
+document.getElementById("up").onclick=()=>document.getElementById("file").click();
+document.getElementById("file").onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const btn=document.getElementById("up"); btn.disabled=true; btn.textContent=`上传中 ${f.name}…`;
+  try{
+    const r=await (await fetch("/api/upload?name="+encodeURIComponent(f.name),
+      {method:"POST",body:f})).json();
+    if(!r.ok) alert("上传失败："+r.error);
+  }catch(err){ alert("上传失败："+err.message); }
+  btn.disabled=false; btn.textContent="＋ 导入视频";
+  await load();
+};
+// 导入 JSON：按文件名词干配对到已有视频（output_018.corrected.json → output_018.mp4）
+document.getElementById("impBtn").onclick=()=>document.getElementById("impFile").click();
+document.getElementById("impFile").onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  e.target.value="";   // 允许重复选同一文件
+  const stem=f.name.replace(/\.corrected\.json$/i,"").replace(/\.json$/i,"");
+  const {videos}=await (await fetch("/api/videos")).json();
+  const vid=videos.find(v=>v.name.replace(/\.[^.]+$/,"")===stem);
+  if(!vid){
+    alert(`没有找到对应视频「${stem}」。\n请先用「＋ 导入视频」上传 ${stem}.mp4，再导入这份 JSON。`);
+    return;
+  }
+  const text=await f.text();
+  let ok=false;
+  try{ JSON.parse(text); ok=true; }catch{ alert("这不是有效的 JSON 文件"); return; }
+  const r=await (await fetch("/api/import_result?v="+encodeURIComponent(vid.name),
+    {method:"POST",headers:{"content-type":"application/json"},body:text})).json();
+  if(r.ok){ alert(`已导入到「${vid.name}」（${r.n} 个区间，${r.corrected?"纠错版":"预标注版"}）\n可直接点「人工标注」。`); await load(); }
+  else alert("导入失败："+r.error);
+};
+document.getElementById("refresh").onclick=load;
+load();
+</script>
+</body>
+</html>

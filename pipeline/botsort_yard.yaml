@@ -1,0 +1,27 @@
+# BoT-SORT 参数 —— 针对「固定机位 + 夜视红外 + 户外院子」调过
+# 对照 ultralytics 默认值的改动都在注释里说明原因。
+tracker_type: botsort
+
+# 夜视下猫常是低对比剪影，检测分数普遍偏低，阈值整体放低以免丢目标
+track_high_thresh: 0.20   # 默认 0.25
+track_low_thresh: 0.05    # 默认 0.1
+new_track_thresh: 0.30    # 默认 0.25：调高些，减少噪声催生的垃圾 track
+
+# 关键：默认 30 帧（本项目 stride=2、18.7fps → 仅约 3.2 秒）。
+# 猫钻进花丛/走出画面超过 3 秒就会拿到新 ID，这是 ID 碎片化的主因。
+# 150 帧 ≈ 16 秒，允许猫短暂消失后仍被认回同一个 ID。
+track_buffer: 150
+
+match_thresh: 0.8
+fuse_score: True
+
+# 关键：默认 sparseOptFlow 是给「移动镜头」做全局运动补偿的。
+# 本项目是固定机位，开着既浪费算力，夜视噪点还会让光流估出假位移。
+gmc_method: none          # 默认 sparseOptFlow
+
+# 关键：默认 with_reid=False，即完全不看外观、只靠运动+IoU 关联。
+# 猫消失再出现时没有任何外观线索可用 → 必然给新 ID。开启外观特征辅助关联。
+proximity_thresh: 0.5
+appearance_thresh: 0.75   # 默认 0.8：夜视灰度外观区分度低，略放宽
+with_reid: True           # 默认 False
+model: auto               # 复用检测器特征，不额外加载 ReID 模型
