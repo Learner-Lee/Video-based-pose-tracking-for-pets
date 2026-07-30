@@ -47,7 +47,7 @@
 <div class="wrap">
   <div class="bar">
     <button class="primary" id="up">＋ 导入视频</button>
-    <input type="file" id="file" accept="video/*" style="display:none">
+    <input type="file" id="file" accept="video/*,.ts,.mkv,.avi,.flv,.m2ts,.mts" style="display:none">
     <button id="impBtn">⬆ 导入 JSON</button>
     <input type="file" id="impFile" accept=".json,application/json" style="display:none">
     <button id="refresh">刷新</button>
@@ -140,11 +140,15 @@ async function runPre(name, card){
 document.getElementById("up").onclick=()=>document.getElementById("file").click();
 document.getElementById("file").onchange=async e=>{
   const f=e.target.files[0]; if(!f) return;
-  const btn=document.getElementById("up"); btn.disabled=true; btn.textContent=`上传中 ${f.name}…`;
+  const btn=document.getElementById("up"); btn.disabled=true;
+  // .ts/.mkv/.avi 等浏览器播不了，服务端会转成 mp4（H.264 秒级，H.265 需重编码稍慢）
+  const willConvert=/\.(ts|mkv|avi|flv|m2ts|mts)$/i.test(f.name);
+  btn.textContent = willConvert ? `上传+转码 ${f.name}…` : `上传中 ${f.name}…`;
   try{
     const r=await (await fetch("/api/upload?name="+encodeURIComponent(f.name),
       {method:"POST",body:f})).json();
     if(!r.ok) alert("上传失败："+r.error);
+    else if(r.converted) alert(`已转成 ${r.name}（浏览器可播）`);
   }catch(err){ alert("上传失败："+err.message); }
   btn.disabled=false; btn.textContent="＋ 导入视频";
   await load();

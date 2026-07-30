@@ -27,9 +27,47 @@ EDITOR = os.path.join(HERE, "annotator", "index.html")
 
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".mkv": "video/x-matroska",
         ".webm": "video/webm", ".avi": "video/x-msvideo"}
-VIDEO_EXT = tuple(MIME)
+# 能被 <video> 直接播的容器就服务这些 MIME；其它上传时转成 mp4
+SERVE_EXT = tuple(MIME)
+# 浏览器 <video> 播不了的容器，导入时必须转成 mp4（否则标注界面黑屏）
+CONVERT_EXT = (".ts", ".mkv", ".avi", ".flv", ".wmv", ".m2ts", ".mts")
+# 允许上传的所有后缀
+UPLOAD_EXT = SERVE_EXT + CONVERT_EXT
 
 _run_lock = threading.Lock()   # 一次只跑一个预标注，避免抢 GPU
+
+
+def _have_ffmpeg() -> bool:
+    import shutil
+    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def _video_codec(path: str) -> str:
+    """ffprobe 取视频流编码名（h264 / hevc / …），失败返回空串。"""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name", "-of", "default=nk=1:nw=1", path],
+            capture_output=True, text=True, timeout=30)
+        return out.stdout.strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _to_mp4(src: str, dst: str) -> None:
+    """转成浏览器友好的 mp4。H.264 只 remux（秒级、无损）；其它重编码。"""
+    import subprocess
+    codec = _video_codec(src)
+    if codec == "h264":
+        # 只换容器，视频流不动；音频也 copy（有就带上）
+        cmd = ["ffmpeg", "-y", "-i", src, "-c", "copy",
+               "-movflags", "+faststart", dst]
+    else:
+        # H.265/其它 → 重编码为 H.264（慢，但浏览器才能播）
+        cmd = ["ffmpeg", "-y", "-i", src, "-c:v", "libx264", "-preset", "veryfast",
+               "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", dst]
+    subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=1800)
 
 
 def safe_video(name: str) -> str | None:
@@ -51,7 +89,7 @@ def list_videos() -> list[dict]:
     os.makedirs(VIDEO_DIR, exist_ok=True)
     out = []
     for f in sorted(os.listdir(VIDEO_DIR)):
-        if not f.lower().endswith(VIDEO_EXT):
+        if not f.lower().endswith(SERVE_EXT):   # 目录里只会有转好的可播文件
             continue
         p = os.path.join(VIDEO_DIR, f)
         out.append({
@@ -149,13 +187,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": f"不是有效的标注 JSON：{e}"})
 
     def _upload(self, name):
-        if not name or not name.lower().endswith(VIDEO_EXT):
-            self._json({"ok": False, "error": "文件名需以 .mp4/.mov/.mkv/.webm/.avi 结尾"}); return
+        if not name or not name.lower().endswith(UPLOAD_EXT):
+            self._json({"ok": False, "error": "支持 .mp4/.mov/.webm 及 .ts/.mkv/.avi 等"}); return
         base = os.path.basename(unquote(name))
+        ext = os.path.splitext(base)[1].lower()
         os.makedirs(VIDEO_DIR, exist_ok=True)
+        need_convert = ext in CONVERT_EXT
+        if need_convert and not _have_ffmpeg():
+            self._json({"ok": False, "error": f"{ext} 需要转码，但没装 ffmpeg（brew install ffmpeg）"})
+            return
+
+        # 需要转码的先落到临时文件，转完再删；否则直接写目标
+        tmp = os.path.join(VIDEO_DIR, ".uploading_" + base) if need_convert \
+            else os.path.join(VIDEO_DIR, base)
         n = int(self.headers.get("content-length", 0))
         try:
-            with open(os.path.join(VIDEO_DIR, base), "wb") as f:
+            with open(tmp, "wb") as f:
                 remaining = n
                 while remaining > 0:
                     chunk = self.rfile.read(min(1 << 20, remaining))
@@ -163,8 +210,16 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     f.write(chunk)
                     remaining -= len(chunk)
-            self._json({"ok": True, "name": base})
+            if need_convert:
+                final = os.path.join(VIDEO_DIR, os.path.splitext(base)[0] + ".mp4")
+                _to_mp4(tmp, final)          # H.264→秒级 remux；其它→重编码
+                os.remove(tmp)
+                self._json({"ok": True, "name": os.path.basename(final), "converted": True})
+            else:
+                self._json({"ok": True, "name": base})
         except Exception as e:  # noqa: BLE001
+            if os.path.exists(tmp) and need_convert:
+                os.remove(tmp)
             self._json({"ok": False, "error": str(e)})
 
     # ---------- 预标注（流式进度）----------
